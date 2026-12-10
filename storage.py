@@ -10,10 +10,13 @@ DATA_FILE = Path(__file__).resolve().parent / "data" / "study_sessions.json"
 
 def load_sessions() -> list[StudySession]:
     try:
-        content = DATA_FILE.read_text(encoding="utf-8")
+        return read_sessions(DATA_FILE)
     except FileNotFoundError:
         return []
 
+
+def read_sessions(path: Path) -> list[StudySession]:
+    content = path.read_text(encoding="utf-8")
     records = json.loads(content)
     if not isinstance(records, list):
         raise ValueError("В JSON должен быть список занятий.")

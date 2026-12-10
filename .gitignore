@@ -6,6 +6,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+/.pytest_tmp/
+/.pytest_local_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage

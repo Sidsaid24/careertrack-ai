@@ -1,0 +1,27 @@
+# Виртуальные окружения
+/.venv/
+/venv/
+
+# Кэш Python и инструментов
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Секреты и локальные настройки
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Локальные пользовательские данные
+/data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*

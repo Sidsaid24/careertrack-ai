@@ -1,0 +1,95 @@
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import mkdtemp
+
+import pandas as pd
+
+from database import DATABASE_FILE
+
+
+REPORTS_DIR = DATABASE_FILE.parent / "reports"
+
+
+@dataclass
+class AnalyticsReport:
+    history: pd.DataFrame
+    by_topic: pd.DataFrame
+    by_day: pd.DataFrame
+    by_week: pd.DataFrame
+    session_count: int
+    total_minutes: int
+    average_minutes: float | None
+    min_minutes: int | None
+    max_minutes: int | None
+    topic_count: int
+    active_days: int
+    top_topics: list[str]
+
+
+def build_report(connection: sqlite3.Connection) -> AnalyticsReport:
+    history = pd.read_sql_query("""
+        SELECT id, topic, date, duration_minutes
+        FROM study_sessions
+        ORDER BY id
+    """, connection)
+
+    # Keep Python integers so a sum can exceed the SQLite integer range.
+    history["duration_minutes"] = history["duration_minutes"].astype(object)
+    durations = history["duration_minutes"]
+    total = int(durations.sum())
+    by_topic = history.groupby("topic", as_index=False).agg(
+        total_minutes=("duration_minutes", "sum"),
+        session_count=("duration_minutes", "size"),
+        average_minutes=("duration_minutes", "mean"),
+    )
+    by_topic["average_minutes"] = by_topic["average_minutes"].astype(float)
+    by_topic["time_percent"] = (
+        by_topic["total_minutes"].map(lambda minutes: 100 * minutes / total)
+    )
+    top_topics = by_topic.loc[
+        by_topic["total_minutes"] == by_topic["total_minutes"].max(), "topic"
+    ].tolist()
+
+    by_day = time_by_period(history, "date")
+    dates = pd.to_datetime(history["date"], format="%Y-%m-%d")
+    weeks = dates.dt.to_period("W-SUN")
+    mondays = weeks.dt.asfreq("D", how="start").astype(str)
+    by_week = time_by_period(history.assign(week_start=mondays), "week_start")
+
+    return AnalyticsReport(
+        history=history,
+        by_topic=by_topic,
+        by_day=by_day,
+        by_week=by_week,
+        session_count=len(history),
+        total_minutes=total,
+        average_minutes=None if history.empty else float(durations.mean()),
+        min_minutes=None if history.empty else int(durations.min()),
+        max_minutes=None if history.empty else int(durations.max()),
+        topic_count=len(by_topic),
+        active_days=len(by_day),
+        top_topics=top_topics,
+    )
+
+
+def time_by_period(history: pd.DataFrame, column: str) -> pd.DataFrame:
+    return history.groupby(column, as_index=False).agg(
+        total_minutes=("duration_minutes", "sum"),
+    )
+
+
+def export_reports(
+    report: AnalyticsReport, reports_dir: Path = REPORTS_DIR
+) -> Path:
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    export_dir = Path(mkdtemp(prefix="report_", dir=reports_dir))
+    tables = {
+        "history.csv": report.history,
+        "by_topic.csv": report.by_topic,
+        "by_day.csv": report.by_day,
+        "by_week.csv": report.by_week,
+    }
+    for filename, table in tables.items():
+        table.to_csv(export_dir / filename, index=False, encoding="utf-8-sig")
+    return export_dir

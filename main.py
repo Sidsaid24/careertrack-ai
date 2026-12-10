@@ -1,3 +1,4 @@
+from storage import load_sessions, save_sessions
 from study import StudySession, create_session, minutes_by_topic, total_minutes
 
 
@@ -10,6 +11,13 @@ def add_session(sessions: list[StudySession]) -> None:
         session = create_session(topic, session_date, duration)
     except ValueError as error:
         print(f"Занятие не добавлено. {error}")
+        return
+
+    updated_sessions = [*sessions, session]
+    try:
+        save_sessions(updated_sessions)
+    except (OSError, ValueError) as error:
+        print(f"Занятие не сохранено. {error}")
         return
 
     sessions.append(session)
@@ -41,8 +49,12 @@ def show_summary(sessions: list[StudySession]) -> None:
 
 
 def main() -> None:
-    sessions: list[StudySession] = []
-    print("CareerTrack AI v0.1")
+    print("CareerTrack AI v0.2")
+    try:
+        sessions = load_sessions()
+    except (OSError, ValueError) as error:
+        print(f"Не удалось загрузить data/study_sessions.json. {error}")
+        return
 
     while True:
         print("\n1. Добавить занятие")

@@ -45,7 +45,9 @@ def test_create_database(connection, database_paths):
     tables = connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'"
     )
-    assert {name for (name,) in tables} == {"study_sessions", "migrations"}
+    assert {name for (name,) in tables} == {
+        "study_sessions", "migrations", "learning_goals", "ai_recommendations",
+    }
 
 
 def test_empty_database(connection):

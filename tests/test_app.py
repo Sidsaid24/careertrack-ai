@@ -231,3 +231,61 @@ def test_ai_sends_only_on_click_and_keeps_response(
     assert "## Практика с циклами" in web_app.markdown[0].value
     assert any("free-test-model" in item.value for item in web_app.text)
     assert post.call_count == 2
+
+    open_page(web_app, "История рекомендаций")
+    assert "## Практика с циклами" in web_app.markdown[0].value
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        assert len(database.get_recommendations(conn)) == 1
+    web_app.button[0].click().run()
+    assert "Подтвердите удаление" in web_app.warning[-1].value
+    web_app.checkbox[0].check()
+    web_app.button[0].click().run()
+    assert "Рекомендация удалена" in web_app.success[0].value
+    assert "пока нет" in web_app.info[0].value
+    post.assert_called()
+    assert post.call_count == 2
+
+
+def test_web_edits_filters_and_confirms_removal(web_app: AppTest) -> None:
+    open_page(web_app, "Добавить занятие")
+    web_app.text_input[0].set_value("JOIN")
+    web_app.text_input[1].set_value("SQL")
+    web_app.selectbox[0].set_value("Высокая")
+    web_app.selectbox[1].set_value(4)
+    web_app.text_area[0].set_value("Локальная заметка")
+    web_app.button[0].click().run()
+    assert web_app.success
+
+    open_page(web_app, "История занятий")
+    web_app.multiselect[1].set_value(["SQL"]).run()
+    assert web_app.dataframe[0].value["Категория"].tolist() == ["SQL"]
+    web_app.selectbox[1].set_value(1).run()
+    assert web_app.text_area[0].value == "Локальная заметка"
+    web_app.number_input[0].set_value(40)
+    web_app.button[0].click().run()
+    assert "Изменения сохранены" in web_app.success[0].value
+    assert web_app.dataframe[0].value["Длительность, мин."].tolist() == [40]
+    web_app.button[1].click().run()
+    assert "Подтвердите удаление" in web_app.warning[0].value
+    web_app.checkbox[0].check()
+    web_app.button[1].click().run()
+    assert "Занятие удалено" in web_app.success[0].value
+    assert not web_app.dataframe
+    open_page(web_app, "Главная")
+    assert web_app.metric[1].value == "0"
+
+
+def test_goal_cards_cap_bar_but_show_real_percentage(web_app: AppTest) -> None:
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        session = create_session("Циклы", date.today().isoformat(), "60")
+        database.insert_session(conn, session)
+    open_page(web_app, "Цели")
+    web_app.number_input[0].set_value(30)
+    web_app.number_input[1].set_value(120)
+    web_app.button[0].click().run()
+    assert "Цели сохранены" in web_app.success[0].value
+    open_page(web_app, "Главная")
+    progress = [component.proto for component in web_app.get("progress")]
+    assert [(bar.value, bar.text) for bar in progress] == [
+        (100, "200.0%"), (50, "50.0%"),
+    ]

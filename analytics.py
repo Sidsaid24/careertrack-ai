@@ -1,14 +1,17 @@
 import sqlite3
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import mkdtemp
 
 import pandas as pd
 
 from database import DATABASE_FILE
+from study import Streaks, calculate_streaks
 
 
 REPORTS_DIR = DATABASE_FILE.parent / "reports"
+HISTORY_COLUMNS = ["id", "topic", "date", "duration_minutes"]
 
 
 @dataclass
@@ -25,6 +28,25 @@ class AnalyticsReport:
     topic_count: int
     active_days: int
     top_topics: list[str]
+    by_category: pd.DataFrame
+    by_subtopic: pd.DataFrame
+    by_difficulty: pd.DataFrame
+    average_understanding: float | None
+    rated_sessions: int
+
+
+@dataclass(frozen=True)
+class GoalProgress:
+    target: int | None
+    actual: int
+
+    @property
+    def percentage(self) -> float | None:
+        return 100 * self.actual / self.target if self.target else None
+
+    @property
+    def remaining(self) -> int | None:
+        return max(0, self.target - self.actual) if self.target else None
 
 
 def build_report(connection: sqlite3.Connection) -> AnalyticsReport:
@@ -33,7 +55,8 @@ def build_report(connection: sqlite3.Connection) -> AnalyticsReport:
 
 def read_history(connection: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql_query("""
-        SELECT id, topic, date, duration_minutes
+        SELECT id, topic, date, duration_minutes, category, difficulty,
+               understanding, notes
         FROM study_sessions
         ORDER BY id
     """, connection)
@@ -62,6 +85,11 @@ def summarize_history(history: pd.DataFrame) -> AnalyticsReport:
     weeks = dates.dt.to_period("W-SUN")
     mondays = weeks.dt.asfreq("D", how="start").astype(str)
     by_week = time_by_period(history.assign(week_start=mondays), "week_start")
+    empty_labels = pd.Series(pd.NA, index=history.index, dtype="string")
+    categories = history.get("category", empty_labels).astype("string")
+    categorized = history.assign(category=categories)
+    rated = history.get("understanding", pd.Series(dtype=float)).dropna()
+    difficulty = history.get("difficulty", empty_labels).astype("string")
 
     return AnalyticsReport(
         history=history,
@@ -76,7 +104,47 @@ def summarize_history(history: pd.DataFrame) -> AnalyticsReport:
         topic_count=len(by_topic),
         active_days=len(by_day),
         top_topics=top_topics,
+        by_category=group_sessions(categorized, ["category"]),
+        by_subtopic=group_sessions(categorized, ["category", "topic"]),
+        by_difficulty=group_sessions(
+            history.assign(difficulty=difficulty), ["difficulty"]
+        ),
+        average_understanding=float(rated.mean()) if len(rated) else None,
+        rated_sessions=len(rated),
     )
+
+
+def group_sessions(history: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    return history.groupby(columns, as_index=False, dropna=False).agg(
+        total_minutes=("duration_minutes", "sum"),
+        session_count=("duration_minutes", "size"),
+    )
+
+
+def report_streaks(report: AnalyticsReport, today: date) -> Streaks:
+    return calculate_streaks(
+        (date.fromisoformat(day) for day in report.by_day["date"]), today
+    )
+
+
+def calculate_goal_progress(
+    report: AnalyticsReport, goals: dict[str, int], today: date,
+) -> dict[str, GoalProgress]:
+    starts = {
+        "week": today - timedelta(days=today.weekday()),
+        "month": today.replace(day=1),
+    }
+    daily = report.by_day.set_index("date")["total_minutes"]
+    return {
+        period: GoalProgress(
+            goals.get(period),
+            int(daily.loc[
+                (daily.index >= start.isoformat())
+                & (daily.index <= today.isoformat())
+            ].sum()),
+        )
+        for period, start in starts.items()
+    }
 
 
 def time_by_period(history: pd.DataFrame, column: str) -> pd.DataFrame:
@@ -97,7 +165,7 @@ def export_reports(
 
 def report_tables(report: AnalyticsReport) -> dict[str, pd.DataFrame]:
     return {
-        "history.csv": report.history,
+        "history.csv": report.history[HISTORY_COLUMNS],
         "by_topic.csv": report.by_topic,
         "by_day.csv": report.by_day,
         "by_week.csv": report.by_week,

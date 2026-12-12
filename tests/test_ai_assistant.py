@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from unittest.mock import Mock
 
 import pandas as pd
@@ -35,7 +36,10 @@ def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 
 def test_prompt_only_contains_aggregates(report: AnalyticsReport) -> None:
-    system, user = build_messages(report, "Аналитик", "План занятия", 90)
+    system, user = build_messages(
+        report, "Аналитик", "План занятия", 90,
+        goals={"week": 40}, today=date(2026, 12, 12),
+    )
     assert system["role"] == "system"
     assert "на русском" in system["content"]
     assert "точно совпадать" in system["content"]
@@ -53,6 +57,25 @@ def test_prompt_only_contains_aggregates(report: AnalyticsReport) -> None:
             "topic": "Циклы", "total_minutes": 60, "session_count": 2,
             "average_minutes": 30.0, "time_percent": 100.0,
         }],
+        "Категории": [{
+            "category": "Без категории", "total_minutes": 60, "session_count": 2,
+        }],
+        "Подтемы по категориям": [{
+            "category": "Без категории", "topic": "Циклы",
+            "total_minutes": 60, "session_count": 2,
+        }],
+        "Занятия по сложности": [{
+            "difficulty": "Не указана", "total_minutes": 60, "session_count": 2,
+        }],
+        "Средняя самооценка": None,
+        "Количество самооценок": 0,
+        "Текущая серия дней": 2,
+        "Максимальная серия дней": 2,
+        "Активных дней по день расчёта": 2,
+        "Прогресс целей": {
+            "week": {"Цель, мин.": 40, "Факт, мин.": 60, "Выполнено, %": 150.0},
+            "month": {"Цель, мин.": None, "Факт, мин.": 60, "Выполнено, %": None},
+        },
     }
 
 

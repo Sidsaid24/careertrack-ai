@@ -5,7 +5,7 @@ import json
 from contextlib import closing
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import streamlit as st
@@ -159,3 +159,75 @@ def test_download_data_stays_in_memory_until_archive_clicked(
     web_app.button[0].click().run()
     assert len(list(reports.iterdir())) == 2
     assert database.DATABASE_FILE.read_bytes() == original_database
+
+
+def test_ai_prerequisites(
+    web_app: AppTest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    post = Mock()
+    monkeypatch.setattr("ai_assistant.requests.post", post)
+    open_page(web_app, "ИИ-ассистент")
+    assert any("OPENROUTER_API_KEY" in item.value for item in web_app.info)
+    assert any("Добавьте занятие" in item.value for item in web_app.info)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-test-key")
+    web_app.run()
+    assert not web_app.button
+    post.assert_not_called()
+
+
+def test_ai_sends_only_on_click_and_keeps_response(
+    web_app: AppTest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-test-key")
+    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
+    post = Mock()
+    post.return_value.status_code = 200
+    post.return_value.json.return_value = {
+        "choices": [{
+            "finish_reason": "length",
+            "message": {"content": "## Практика с циклами"},
+        }],
+        "model": "free-test-model",
+        "usage": {"total_tokens": 40, "cost": 0},
+    }
+    monkeypatch.setattr("ai_assistant.requests.post", post)
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        session = create_session("Циклы", "2026-12-11", "25")
+        database.insert_session(conn, session)
+
+    open_page(web_app, "ИИ-ассистент")
+    web_app.selectbox[0].set_value("Собственная цель").run()
+    web_app.button[0].click().run()
+    assert "Укажите профессиональную цель" in web_app.error[0].value
+    web_app.text_input[0].set_value("Инженер данных")
+    web_app.selectbox[1].set_value("План следующего занятия")
+    web_app.selectbox[2].set_value(90).run()
+    post.assert_not_called()
+    assert "агрегированную статистику" in web_app.warning[0].value
+    web_app.button[0].click().run()
+    post.assert_called_once()
+    messages = post.call_args.kwargs["json"]["messages"]
+    sent = json.loads(messages[1]["content"])
+    assert sent["Профессиональная цель"] == "Инженер данных"
+    assert sent["Длительность следующего занятия, мин."] == 90
+    assert "## Практика с циклами" in web_app.markdown[0].value
+    assert any("Ответ неполный" in item.value for item in web_app.warning)
+    assert any("Всего токенов: 40" == item.value for item in web_app.text)
+    assert any("Стоимость, USD: 0" == item.value for item in web_app.text)
+
+    web_app.selectbox[2].set_value(120).run()
+    open_page(web_app, "Главная")
+    open_page(web_app, "ИИ-ассистент")
+    assert "## Практика с циклами" in web_app.markdown[0].value
+    post.assert_called_once()
+
+    post.return_value.status_code = 429
+    post.return_value.json.return_value = {
+        "error": {"message": "Rate limit exceeded: free-models-per-day"},
+    }
+    web_app.button[0].click().run()
+    assert "дневной лимит" in web_app.error[0].value
+    assert "## Практика с циклами" in web_app.markdown[0].value
+    assert any("free-test-model" in item.value for item in web_app.text)
+    assert post.call_count == 2

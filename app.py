@@ -8,6 +8,12 @@ import plotly.express as px
 import streamlit as st
 from pandas.errors import DatabaseError
 
+from ai_assistant import (
+    AssistantError,
+    Recommendation,
+    has_api_key,
+    request_recommendation,
+)
 from analytics import (
     REPORTS_DIR,
     AnalyticsReport,
@@ -30,6 +36,7 @@ from study import create_session
 
 PAGES = (
     "Главная", "Добавить занятие", "История занятий", "Аналитика", "Отчёты",
+    "ИИ-ассистент",
 )
 CHART_COLORS = ["#0F766E", "#3666AB", "#A45927", "#7C55A1", "#367B96"]
 CHART_LABELS = {
@@ -53,8 +60,9 @@ def show_metrics(report: AnalyticsReport) -> None:
         border=True,
     )
     columns[3].metric("Активные дни", report.active_days, border=True)
-    
-    columns[4].metric("Тем в выбранном периоде", report.topic_count, border=True)
+    columns[4].metric(
+        "Тем в выбранном периоде", report.topic_count, border=True
+    )
     if report.top_topics:
         st.caption("Больше всего времени уделено")
         st.text(", ".join(report.top_topics))
@@ -258,10 +266,80 @@ def show_reports(report: AnalyticsReport, reports_dir: Path) -> None:
             st.success(f"Архив сохранён в папке {export_dir}.")
 
 
+def show_recommendation(result: Recommendation) -> None:
+    st.subheader("Рекомендации")
+    if result.finish_reason == "length":
+        st.warning("Ответ неполный: модель достигла лимита токенов.")
+    st.markdown(result.text)
+    metadata = {
+        "Модель по данным OpenRouter": result.model or "не указана",
+        "Причина завершения": result.finish_reason,
+        "Токены запроса": result.prompt_tokens,
+        "Токены ответа": result.completion_tokens,
+        "Всего токенов": result.total_tokens,
+        "Стоимость, USD": result.cost,
+    }
+    for label, value in metadata.items():
+        if value is not None:
+            st.text(f"{label}: {value}")
+
+
+def show_ai_assistant(report: AnalyticsReport) -> None:
+    show_metrics(report)
+    if not report.session_count:
+        st.info("Добавьте занятие, чтобы получить рекомендации.")
+    key_available = has_api_key()
+    if not key_available:
+        st.info(
+            "Задайте OPENROUTER_API_KEY в PowerShell, затем запустите "
+            "Streamlit из того же окна. Инструкция есть в README."
+        )
+    if not report.session_count or not key_available:
+        return
+
+    with st.container(border=True):
+        goal = st.selectbox("Профессиональная цель", (
+            "Аналитик данных", "Python-разработчик", "Backend-разработчик",
+            "ML-инженер", "Собственная цель",
+        ))
+        if goal == "Собственная цель":
+            goal = st.text_input("Опишите свою цель", max_chars=500).strip()
+        recommendation_type = st.selectbox(
+            "Тип рекомендаций",
+            ("Комплексный анализ", "План следующего занятия",
+             "Приоритетные темы"),
+        )
+        minutes = st.selectbox("Продолжительность, мин.", (30, 60, 90, 120))
+        st.warning(
+            "При нажатии кнопки OpenRouter получит агрегированную статистику, "
+            "названия тем, выбранную цель и настройки рекомендаций."
+        )
+        submitted = st.button("Сформировать рекомендации", type="primary")
+
+    if submitted:
+        try:
+            with st.spinner("Ожидаем ответ OpenRouter…"):
+                result = request_recommendation(
+                    report, goal, recommendation_type, minutes,
+                )
+        except AssistantError as error:
+            st.error(str(error))
+        else:
+            st.session_state["ai_recommendation"] = result
+            st.session_state["ai_request_label"] = (
+                f"{goal} · {recommendation_type} · {minutes} мин."
+            )
+
+    if "ai_recommendation" in st.session_state:
+        st.caption("Параметры последнего успешного запроса")
+        st.text(st.session_state["ai_request_label"])
+        show_recommendation(st.session_state["ai_recommendation"])
+
+
 def main() -> None:
     st.set_page_config(page_title="CareerTrack AI", layout="wide")
     st.sidebar.title("CareerTrack AI")
-    st.sidebar.caption("Дневник обучения · v0.5")
+    st.sidebar.caption("Дневник обучения · v0.6")
     page = st.sidebar.radio("Раздел", PAGES)
     st.title(page)
 
@@ -276,6 +354,8 @@ def main() -> None:
             elif page == "Отчёты":
                 reports_dir = DATABASE_FILE.parent / REPORTS_DIR.name
                 show_reports(build_report(connection), reports_dir)
+            elif page == "ИИ-ассистент":
+                show_ai_assistant(build_report(connection))
             else:
                 history = read_history(connection)
                 if history.empty:

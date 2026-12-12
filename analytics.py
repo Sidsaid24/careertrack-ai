@@ -28,14 +28,20 @@ class AnalyticsReport:
 
 
 def build_report(connection: sqlite3.Connection) -> AnalyticsReport:
-    history = pd.read_sql_query("""
+    return summarize_history(read_history(connection))
+
+
+def read_history(connection: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query("""
         SELECT id, topic, date, duration_minutes
         FROM study_sessions
         ORDER BY id
     """, connection)
 
+
+def summarize_history(history: pd.DataFrame) -> AnalyticsReport:
     # Keep Python integers so a sum can exceed the SQLite integer range.
-    history["duration_minutes"] = history["duration_minutes"].astype(object)
+    history = history.astype({"duration_minutes": object})
     durations = history["duration_minutes"]
     total = int(durations.sum())
     by_topic = history.groupby("topic", as_index=False).agg(
@@ -84,12 +90,19 @@ def export_reports(
 ) -> Path:
     reports_dir.mkdir(parents=True, exist_ok=True)
     export_dir = Path(mkdtemp(prefix="report_", dir=reports_dir))
-    tables = {
+    for filename, table in report_tables(report).items():
+        (export_dir / filename).write_bytes(csv_bytes(table))
+    return export_dir
+
+
+def report_tables(report: AnalyticsReport) -> dict[str, pd.DataFrame]:
+    return {
         "history.csv": report.history,
         "by_topic.csv": report.by_topic,
         "by_day.csv": report.by_day,
         "by_week.csv": report.by_week,
     }
-    for filename, table in tables.items():
-        table.to_csv(export_dir / filename, index=False, encoding="utf-8-sig")
-    return export_dir
+
+
+def csv_bytes(table: pd.DataFrame) -> bytes:
+    return table.to_csv(index=False).encode("utf-8-sig")

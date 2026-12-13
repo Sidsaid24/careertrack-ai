@@ -711,7 +711,7 @@ def show_recommendation_history(connection: sqlite3.Connection) -> None:
 def main() -> None:
     st.set_page_config(page_title="CareerTrack AI", layout="wide")
     st.sidebar.title("CareerTrack AI")
-    st.sidebar.caption("Дневник обучения · v0.9")
+    st.sidebar.caption("Дневник обучения · v1.0.0")
     page = st.sidebar.radio("Раздел", PAGES)
     st.title(page)
     st.caption(PAGE_DESCRIPTIONS[page])

@@ -1,168 +1,138 @@
 # CareerTrack AI
 
-CareerTrack AI — персональное приложение для отслеживания обучения, профессионального развития и подготовки к трудоустройству. Проект помогает собрать в одном месте учебные занятия, например уроки Python на Stepik, и видеть прогресс по выбранным направлениям.
+[Русская версия](README_RU.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
-Цель разработки — закрепить навыки Python на практической задаче и подготовить проект для портфолио. В дальнейшем приложение сможет отслеживать освоение навыков, проекты для портфолио и подготовку к собеседованиям.
+CareerTrack AI is a local learning journal that turns study sessions into progress reports. It is a portfolio project for practicing Python, SQL, data analysis, and automated testing. The web and console interfaces are in Russian.
 
-## Текущее состояние
+## Features
 
-Версия 0.9 добавляет сравнение периодов, сводку в Markdown, резервное копирование и демонстрационный режим. В обычном режиме веб-интерфейс Streamlit и консоль используют SQLite-базу `data/careertrack.db` и расчёты Pandas.
+- Log, filter, edit, and delete study sessions in the web interface. Add categories, difficulty, self-assessments, and notes.
+- Track weekly and monthly goals, learning streaks, and time by topic, category, day, and week.
+- Compare the current week or month through today with the previous full calendar period. If the previous period has zero minutes, the percentage change is shown as a dash.
+- Download CSV reports or a Markdown summary, and create downloadable SQLite backups. Restoration checks the schema and integrity and saves a backup of the current data before applying the upload.
+- Optionally request a learning analysis, a timed study plan, or priority topics from OpenRouter. Validated recommendations are available in the local history.
+- Explore the same dashboard with a separate, synthetic dataset and offline recommendation examples.
 
-## Запуск
+## Stack and architecture
 
-Откройте PowerShell в корне проекта. Установите зависимости приложения в существующее окружение `.venv` и запустите его:
+Python 3.12 · Streamlit · SQLite via `sqlite3` · Pandas · Plotly · Pydantic v2 · Requests · pytest and Streamlit AppTest.
+
+```mermaid
+flowchart LR
+    Web["Streamlit · app.py"] --> DB["SQLite access · database.py"]
+    CLI["Console · main.py"] --> DB
+    Web --> Analytics["Pandas reports · analytics.py"]
+    CLI --> Analytics
+    Analytics -->|queries via an open connection| SQLite[("Local SQLite")]
+    DB --> SQLite
+    DB --> Legacy["Legacy JSON import · storage.py"]
+    Web --> Demo["Demo seed · demo.py"]
+    Demo --> DB
+    Web --> Backups["Backup and restore · backups.py"]
+    Backups --> SQLite
+    Analytics --> Files["CSV and Markdown"]
+    Web --> AI["Optional assistant · ai_assistant.py"]
+    Analytics -->|aggregates| AI
+    AI --> Router["OpenRouter"]
+    AI --> Validation["Pydantic schemas · ai_models.py"]
+    AI -->|validated result| Web
+```
+
+| Path | Responsibility |
+| --- | --- |
+| `app.py`, `main.py` | Web and console entry points |
+| `study.py`, `database.py`, `storage.py` | Domain types, SQLite access and migrations, legacy JSON import |
+| `analytics.py` | Aggregations, goal and period comparisons, and report generation |
+| `ai_assistant.py`, `ai_models.py` | OpenRouter integration and strict validation of model output |
+| `backups.py`, `demo.py` | SQLite backup and restore, and synthetic demo data |
+| `tests/`, `.github/workflows/ci.yml` | Automated tests and GitHub Actions workflow |
+
+Personal mode uses `data/careertrack.db`. The console supports adding sessions, viewing history and analytics, and exporting CSV. Local data, demo databases, backups, and generated reports under `data/` are ignored by Git.
+
+## Quick start
+
+From the repository root in PowerShell, with Python 3.12 installed:
 
 ```powershell
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Откройте локальный адрес, который Streamlit выведет в терминале. Для консольного меню используется отдельная команда:
+Open the local URL printed by Streamlit. On macOS or Linux, create the environment with `python3.12 -m venv .venv` and use `./.venv/bin/python` in place of `.\.venv\Scripts\python.exe`. To open the console version, run `.\.venv\Scripts\python.exe main.py`.
 
-```powershell
-.\.venv\Scripts\python.exe main.py
-```
-
-Для первого занятия выберите `1` и введите тему `Циклы`, дату `2026-12-10` и длительность `25`. Пункт `2` покажет историю, пункт `3` — время обучения, пункт `0` завершит работу.
-
-### Демонстрационный режим
-
-В PowerShell из корня проекта:
+### Demo without an API key
 
 ```powershell
 $env:CAREERTRACK_DEMO = '1'
-..venvScriptspython.exe -m streamlit run app.py
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-При первом запуске демонстрационная база `data/demo/careertrack.db` заполняется вымышленными занятиями за несколько недель по Python, SQL, Pandas, статистике и машинному обучению. В неё также входят цели и примеры всех трёх типов рекомендаций. Примеры открываются без ключа и запросов к OpenRouter. Изменения в демонстрационном журнале сохраняются в его собственной базе. Чтобы вернуться к личным данным, остановите Streamlit, выполните `Remove-Item Env:CAREERTRACK_DEMO` и запустите приложение снова.
+On macOS or Linux, use `CAREERTRACK_DEMO=1 ./.venv/bin/python -m streamlit run app.py`. Demo mode creates `data/demo/careertrack.db` with 24 synthetic sessions, goals, and examples of all three recommendation types. Browse them under **ИИ-ассистент** or **История рекомендаций**. To return to personal mode, stop Streamlit, run `Remove-Item Env:CAREERTRACK_DEMO` in PowerShell (or `unset CAREERTRACK_DEMO` in a POSIX shell), and restart.
 
-## Веб-интерфейс
+## OpenRouter setup
 
-- **Главная** показывает статистику, сравнение периодов, графики, прогресс целей и серии активных дней.
-- **Добавить занятие** открывает форму с подтемой, датой и длительностью. Категорию можно ввести самостоятельно, например «SQL» для подтемы «JOIN». Сложность, самооценка от 1 до 5 и заметки заполняются по желанию.
-- **История занятий** позволяет фильтровать по категориям, подтемам и датам, сортировать записи и выбирать занятие по ID для изменения или удаления. Для удаления нужно подтверждение.
-- **Аналитика** пересчитывает карточки, диаграммы и таблицы по выбранным фильтрам. Она показывает время по категориям и подтемам, распределение сложности и количество занятий по каждой самооценке. Прочерк в таблицах обозначает незаполненное поле.
-- **Цели** сохраняют недельный и месячный план в минутах. Для недели отсчёт начинается в понедельник, для месяца — первого числа. Факт считается по текущий день включительно. При перевыполнении отображается фактический процент, а полоска заполняется до 100%.
-- **Отчёты** позволяют скачать четыре CSV со всей историей или сводку в Markdown и при необходимости сохранить комплект CSV на диске.
-- **ИИ-ассистент** предлагает комплексный анализ, план следующего занятия или приоритетные темы с учётом профессиональной цели.
-- **История рекомендаций** открывает сохранённые ответы из SQLite и позволяет удалить запись с подтверждением. Для просмотра и удаления ключ OpenRouter не нужен.
-- **Настройки** позволяют создать, скачать и восстановить резервную копию.
-
-День с несколькими занятиями учитывается в сериях один раз. Текущая серия сохраняется, пока последнее занятие было сегодня или вчера. Будущие даты исключаются из расчёта серий и прогресса целей.
-
-Сравнение показывает текущую неделю или месяц по сегодня включительно и весь предыдущий календарный период. При нулевом времени в предыдущем периоде изменение в минутах доступно, а процент обозначен прочерком.
-
-### Резервные копии
-
-В «Настройках» нажмите «Создать резервную копию» и скачайте её. Локальные копии также сохраняются в `data/backups/`. В копию входят все данные из SQLite, в том числе заметки и история рекомендаций.
-
-Для восстановления загрузите копию, подтвердите замену и нажмите «Восстановить из копии». Приложение проверяет версию, структуру и целостность SQLite. Затем оно сохраняет текущую базу в отдельный файл `before-restore-*.sqlite3` и переносит в неё содержимое загруженной базы транзакцией SQLite Backup API.
-
-Восстановление принимает совместимую схему SQLite версии 2. Для старой схемы сначала откройте её в приложении, чтобы оно применило миграцию, затем создайте копию. В демонстрационном режиме резервное копирование и восстановление отключены.
-
-## ИИ-ассистент
-
-Задайте ключ в окне PowerShell, из которого будете запускать Streamlit. Команда считывает ввод скрытно и задаёт переменную для текущего процесса и запущенного из него приложения:
+In the PowerShell session that will launch Streamlit:
 
 ```powershell
 $env:OPENROUTER_API_KEY = [System.Net.NetworkCredential]::new(
-    '', (Read-Host 'Ключ OpenRouter' -AsSecureString)
+    '', (Read-Host 'OpenRouter API key' -AsSecureString)
 ).Password
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Для удаления переменной из текущего сеанса PowerShell после остановки приложения выполните `Remove-Item Env:OPENROUTER_API_KEY`. Без ключа остальные разделы доступны.
+The key is optional and is read from the environment. The default models are `google/gemma-4-31b-it:free` and `nvidia/nemotron-3.5-lightning:free` as fallback. `OPENROUTER_MODEL` may select a compatible `:free` model. Requests specify a zero price ceiling. Model availability and quotas can vary; the app does not switch to paid models.
 
-В разделе «ИИ-ассистент» выберите цель, тип рекомендаций и длительность от 30 до 120 минут. Запрос отправляется при нажатии «Сформировать рекомендации». OpenRouter получает цель, параметры запроса, названия категорий и подтем, агрегаты по занятиям и сложности, среднюю самооценку с количеством оценок, прогресс целей и серии обучения. Самооценка описывает впечатление учащегося о занятии. Личные заметки, даты занятий и отдельные записи остаются в SQLite. Указывайте общедоступные названия для категорий, подтем и профессиональной цели. Ключ используется в заголовке авторизации.
+A click can trigger at most two generation requests. The second can correct invalid output or try the fallback for an eligible provider error or a truncated response. The app respects short `Retry-After` intervals, reports longer waits, and stops when the account’s daily quota is exhausted. An error leaves the previous successful result available. Pydantic checks the schema and the total minutes of a plan; content quality is still a matter of judgment.
 
-По умолчанию используется `google/gemma-4-31b-it:free`, резервная модель — `nvidia/nemotron-3.5-lightning:free`. У обеих reasoning необязателен. Приложение отключает его и запрашивает только провайдеров, поддерживающих переданные параметры. В запросе задан нулевой потолок стоимости токенов и запроса. Для каждой попытки используется тайм-аут HTTP в 120 секунд и `max_tokens=4096`. Имя фактической модели берётся из ответа OpenRouter.
+The assistant sends aggregate learning statistics, category and topic names, and the selected goal and request parameters. Notes, individual sessions, and the database file stay local. Keep private details out of topic names and the custom goal.
 
-Чтобы выбрать другую основную модель, задайте `OPENROUTER_MODEL` перед запуском. Например:
+## Backups and reports
 
-```powershell
-$env:OPENROUTER_MODEL = 'nvidia/nemotron-3.5-lightning:free'
-```
+Create or restore a backup from **Настройки**. Restore accepts compatible SQLite schema version 2 and requires explicit confirmation. The previous database snapshot is saved under `data/backups/`. Backups contain personal data and should be kept private. The demo keeps backup and restore controls disabled.
 
-Для другого идентификатора с суффиксом `:free` приложение при отправке запроса проверяет нулевую стоимость и поддержку текста в публичном каталоге. У модели с обязательным reasoning настройка отключения пропускается. Если основной выбрана Nemotron, резервом становится Gemma.
+**Отчёты** offers CSV downloads with a UTF-8 BOM and a Markdown summary. The CSV archive button also writes the four CSV reports to `data/reports/`.
 
-Для каждого типа рекомендации промпт содержит отдельную JSON Schema. Для встроенной пары бесплатных моделей используется схема в промпте. Для другой модели приложение передаёт `response_format`, если каталог указывает поддержку параметра. Режим JSON Schema требует дополнительной поддержки `structured_outputs`. OpenRouter выбирает провайдера с поддержкой запрошенных параметров. Локальная проверка Pydantic выполняется во всех режимах.
-
-Pydantic проверяет типы, обязательные поля и отсутствие лишних полей. Допускается JSON, целиком обёрнутый в один Markdown-блок кода. У плана сумма этапов должна совпасть с общей длительностью плана и с выбранным временем.
-
-Разрешены максимум два запроса генерации на одно нажатие. Некорректный JSON или несоответствие схеме допускают одну попытку с уточнением промпта. HTTP 5xx, подтверждённое ограничение провайдера 429 и ответ с `finish_reason="length"` допускают одну попытку на резервной модели. При `Retry-After` до пяти секунд приложение ждёт указанный интервал, при более долгой паузе показывает срок ожидания. При дневном лимите аккаунта или неясной причине 429 резервный запрос не отправляется.
-
-Проверенный ответ сохраняется в SQLite вместе с параметрами запроса и метаданными. После ошибки нового запроса на странице остаётся последняя успешная рекомендация. Проверка структуры и времени не оценивает качество предложений.
-
-## Возможности консольной версии
-
-- Добавление учебного занятия с датой, темой и длительностью в минутах.
-- Просмотр истории из SQLite и сохранение после каждого успешного добавления.
-- Сводка по количеству занятий, общему времени обучения и времени по темам.
-- Расширенная аналитика в пункте `4`. Сводка включает среднюю, минимальную и максимальную длительность, число уникальных тем и активных дней, статистику и долю времени по темам, время по дням и неделям. При равенстве максимального времени выводятся все темы с таким результатом.
-- Экспорт четырёх CSV-отчётов в пункте `5`.
-
-### Архитектура
-
-| Путь | Назначение |
-| --- | --- |
-| `app.py` | Веб-интерфейс Streamlit. Отображает страницы, фильтры, таблицы и графики Plotly. |
-| `main.py` | Точка входа. Показывает меню, читает ввод, выводит список занятий и сводку. |
-| `study.py` | Описывает `StudySession` и проверяет дату, тему и длительность. |
-| `database.py` | Версионирует схему SQLite, выполняет CRUD занятий, сохраняет цели и историю рекомендаций. |
-| `analytics.py` | Читает занятия через переданное соединение SQLite, рассчитывает показатели для всей истории или выбранных строк и формирует CSV для обоих интерфейсов. |
-| `ai_assistant.py` | Формирует запрос из агрегатов, вызывает OpenRouter через requests и разбирает ответ. |
-| `ai_models.py` | Описывает строгие модели Pydantic и проверяет JSON и длительность плана. |
-| `backups.py` | Копирует и проверяет SQLite, сохраняет снимок перед восстановлением. |
-| `demo.py` | Заполняет отдельную базу вымышленными занятиями, целями и рекомендациями. |
-| `storage.py` | Проверяет и читает записи из формата JSON версии 0.2 для миграции. |
-| `.streamlit/config.toml` | Задаёт цвета и типографику веб-интерфейса. |
-
-Streamlit повторно выполняет скрипт при взаимодействии с элементами интерфейса. Каждый запуск открывает своё подключение SQLite и закрывает его после обработки страницы. Отчёты читаются без кэша, а запись занятия выполняется при нажатии «Сохранить занятие».
-
-В таблице `study_sessions` у каждого занятия свой `id` (`INTEGER PRIMARY KEY`). Поля `topic` (подтема), `date` (строка `YYYY-MM-DD`) и `duration_minutes` (положительное целое число) обязательны. Новые поля `category`, `difficulty`, `understanding` и `notes` допускают `NULL`. Категории и подтемы группируются по точному названию.
-
-`learning_goals` хранит два плана с ключами `week` и `month`. `ai_recommendations` хранит параметры запроса, ответ, время создания в UTC и метаданные OpenRouter. Обновление схемы проверяет `PRAGMA user_version` и выполняет добавление полей и таблиц в одной транзакции. При ошибке изменения откатываются. Повторный запуск пропускает уже выполненное обновление, а первичные ключи и данные ранее внесённых занятий сохраняются.
-
-Миграция схемы с версии 1 до 2 добавляет в `ai_recommendations` поле `structured_json`. Старые ответы Markdown остаются в поле `answer` и отображаются в истории как текст. Новые записи содержат проверенный JSON, из которого интерфейс строит таблицы и текстовые блоки.
-
-### Перенос истории из JSON
-
-При запуске приложение создаёт папку `data/` и базу при необходимости. Если есть `data/study_sessions.json`, приложение проверяет записи, переносит каждое занятие и отмечает завершение переноса в таблице `migrations`. Записи и отметка сохраняются одной транзакцией. Даже одинаковые занятия переносятся как отдельные строки.
-
-После успешного переноса исходный JSON остаётся на месте, а повторный запуск использует историю из SQLite. При ошибке переноса приложение выводит сообщение, а транзакция откатывается. Если JSON отсутствует, приложение открывает базу как обычно и проверяет наличие JSON при следующем запуске. Папка `data/` исключена из Git.
-
-## CSV-отчёты
-
-В разделе «Отчёты» каждый CSV можно скачать через браузер. Файлы для скачивания формируются в памяти. Кнопка «Сохранить архивный отчёт» и пункт `5` консоли создают отдельную папку `data/reports/report_…/` и показывают её путь. Комплект содержит четыре CSV в UTF-8 с BOM для Excel:
-
-- `history.csv` — история занятий с идентификатором, темой, датой и длительностью.
-- `by_topic.csv` — сумма минут, количество занятий, средняя длительность и доля времени по темам.
-- `by_day.csv` — суммарное время по датам занятий.
-- `by_week.csv` — суммарное время по календарным неделям с понедельника по воскресенье. В столбце `week_start` указана дата понедельника.
-
-Дни и недели появляются в отчётах, если в них есть занятия. Для пустой истории CSV содержат только заголовки. Формирование аналитики и CSV использует запрос на чтение базы, а предыдущие выгрузки сохраняются в своих папках.
-
-## Установка зависимостей для разработки и запуск тестов
-
-В PowerShell из корня проекта:
+## Tests and CI
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m pytest -v tests
 ```
 
-`requirements.txt` фиксирует версии Pandas, Streamlit, Plotly, requests и PySocks и ограничивает Pydantic второй мажорной версией. `requirements-dev.txt` также включает pytest. Тесты используют временные файлы и подменяют HTTP-вызовы OpenRouter. Веб-сценарии выполняются через Streamlit AppTest.
+Tests use temporary databases and mocked OpenRouter calls. GitHub Actions runs the same dependency and test checks on Python 3.12 when a push or pull request triggers CI.
 
-Pytest автоматически читает `pytest.ini`. При запуске из корня проекта он использует `.pytest_tmp/` для временных файлов тестов и очищает эту папку перед использованием. Параметр `-p no:cacheprovider` отключает кэширование между запусками.
+## Screenshots
 
-## План разработки
+The screenshots show the running app with its built-in demo dataset.
 
-1. **Версия 0.1.** Меню, проверка ввода, история занятий в памяти и сводка готовы.
-2. **Версия 0.2.** Загрузка и безопасная запись JSON реализованы.
-3. **Версия 0.3.** Хранение в SQLite, перенос истории из JSON и автоматические тесты.
-4. **Версия 0.4.** Расширенная аналитика Pandas и CSV-отчёты.
-5. **Версия 0.5.** Веб-интерфейс Streamlit, диаграммы Plotly и скачивание отчётов.
-6. **Версия 0.6.** Рекомендации по обучению через OpenRouter.
-7. **Версия 0.7.** Редактирование занятий, категории, цели, серии и история рекомендаций.
-8. **Версия 0.8.** Структурированные рекомендации и строгая проверка Pydantic.
-9. **Версия 0.9.** Сравнение периодов, Markdown-отчёт, резервные копии и демонстрационный режим.
+### Dashboard
+
+Study totals, goal progress, period comparisons, and learning activity at a glance.
+
+![Dashboard with study progress and charts](docs/screenshots/dashboard.png)
+
+### Analytics
+
+Daily learning time and the distribution of study minutes across topics.
+
+![Daily learning activity and study time by topic](docs/screenshots/analytics.png)
+
+### Study history
+
+Example sessions with filters for topic, category, and date range.
+
+![Study history with example sessions](docs/screenshots/history.png)
+
+### Learning goals
+
+Weekly and monthly targets, actual time, and remaining minutes.
+
+![Weekly and monthly learning goals](docs/screenshots/goals.png)
+
+### AI assistant
+
+A validated 30-minute SQL lesson plan from the offline demo examples.
+
+![AI assistant with a validated demo study plan](docs/screenshots/ai-assistant.png)

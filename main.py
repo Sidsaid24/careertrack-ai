@@ -71,7 +71,7 @@ def show_summary(connection: sqlite3.Connection) -> None:
 
 
 def main() -> None:
-    print("CareerTrack AI v0.8")
+    print("CareerTrack AI v1.0.0")
     try:
         with closing(connect_database()) as connection:
             initialize_database(connection)

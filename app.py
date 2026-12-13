@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime
@@ -23,13 +24,17 @@ from analytics import (
     GoalProgress,
     build_report,
     calculate_goal_progress,
+    compare_periods,
     csv_bytes,
     export_reports,
+    markdown_summary,
+    rating_distribution,
     read_history,
     report_tables,
     report_streaks,
     summarize_history,
 )
+from backups import BackupError, create_backup, restore_backup
 from database import (
     DATABASE_FILE,
     connect_database,
@@ -44,14 +49,26 @@ from database import (
     save_recommendation,
     update_session,
 )
+from demo import demo_database_path, initialize_demo
 from storage import DATA_FILE
 from study import DIFFICULTIES, StudySession, create_session
 
 
 PAGES = (
     "Главная", "Добавить занятие", "История занятий", "Аналитика", "Цели",
-    "Отчёты", "ИИ-ассистент", "История рекомендаций",
+    "Отчёты", "ИИ-ассистент", "История рекомендаций", "Настройки",
 )
+PAGE_DESCRIPTIONS = {
+    "Главная": "Прогресс обучения, регулярность и цели за неделю и месяц.",
+    "Добавить занятие": "Запишите тему, дату, время и итоги занятия.",
+    "История занятий": "Найдите запись по фильтрам, измените или удалите её.",
+    "Аналитика": "Сравните периоды и изучите распределение занятий.",
+    "Цели": "Задайте план на календарную неделю и месяц.",
+    "Отчёты": "Скачайте CSV или сводку в Markdown.",
+    "ИИ-ассистент": "Получите план, анализ прогресса или список приоритетов.",
+    "История рекомендаций": "Просмотрите сохранённые ответы.",
+    "Настройки": "Сохраните копию SQLite или восстановите данные из копии.",
+}
 GOAL_LABELS = {"week": "Текущая неделя", "month": "Текущий месяц"}
 CHART_COLORS = ["#0F766E", "#3666AB", "#A45927", "#7C55A1", "#367B96"]
 CHART_LABELS = {
@@ -123,9 +140,10 @@ def show_topic_share(report: AnalyticsReport) -> None:
 def show_dashboard(report: AnalyticsReport, goals: dict[str, int]) -> None:
     show_metrics(report)
     show_goal_progress(calculate_goal_progress(report, goals, date.today()))
+    show_period_comparison(report)
     show_streaks(report)
     if report.history.empty:
-        st.info("Добавьте первое занятие, чтобы увидеть графики.")
+        st.info("История пока пуста. Откройте «Добавить занятие» для первой записи.")
         return
     trend, share = st.columns([3, 2])
     with trend.container(border=True):
@@ -189,12 +207,16 @@ def show_add_session(connection: sqlite3.Connection) -> None:
 
 def filter_history(history: pd.DataFrame) -> pd.DataFrame:
     with st.container(border=True):
-        topics = st.multiselect("Подтемы", sorted(history["topic"].unique()))
+        topics = st.multiselect(
+            "Подтемы", sorted(history["topic"].unique()),
+            placeholder="Все подтемы",
+        )
         categories = sorted(history["category"].dropna().unique())
         if history["category"].isna().any():
             categories.insert(0, None)
         selected_categories = st.multiselect(
             "Категории", categories,
+            placeholder="Все категории",
             format_func=lambda value: value if value is not None
             else "Без категории (старые или неклассифицированные)",
         )
@@ -249,8 +271,15 @@ def show_history(
     sort_order = st.selectbox("Порядок записей", list(sort_options))
     column, ascending = sort_options[sort_order]
     ordered = history.sort_values(column, ascending=ascending, kind="stable")
+    display = ordered.assign(
+        category=ordered["category"].astype("string").fillna("—"),
+        difficulty=ordered["difficulty"].astype("string").fillna("—"),
+        understanding=ordered["understanding"].astype("Int64")
+        .astype("string").fillna("—"),
+        notes=ordered["notes"].astype("string").fillna("—"),
+    )
     st.dataframe(
-        ordered[[
+        display[[
             "id", "date", "category", "topic", "duration_minutes",
             "difficulty", "understanding", "notes",
         ]].rename(columns={
@@ -296,6 +325,7 @@ def manage_session(connection: sqlite3.Connection, session_id: int) -> None:
 def show_analytics(report: AnalyticsReport) -> None:
     show_metrics(report)
     show_streaks(report)
+    show_period_comparison(report)
     if report.history.empty:
         st.info("По выбранным фильтрам занятий нет.")
         return
@@ -350,9 +380,46 @@ def show_analytics(report: AnalyticsReport) -> None:
             ("По подтемам", report.by_subtopic),
         ):
             st.subheader(title)
-            table = table.fillna({"category": "Без категории"})
+            table = table.fillna({"category": "—"})
             st.dataframe(table.rename(columns=labels), hide_index=True,
                          width="stretch")
+        st.caption("Прочерк означает, что категория не указана.")
+    with st.expander("Сложность и самооценка", expanded=True):
+        difficulty, understanding = st.columns(2)
+        with difficulty:
+            st.subheader("Сложность")
+            table = report.by_difficulty.fillna({"difficulty": "—"})
+            st.dataframe(table.rename(columns={
+                "difficulty": "Уровень", "total_minutes": "Минуты",
+                "session_count": "Занятий",
+            }), hide_index=True)
+        with understanding:
+            st.subheader("Самооценка")
+            if not report.rated_sessions:
+                st.info("В выбранных занятиях нет самооценок.")
+            else:
+                st.caption(
+                    f"Средняя · {report.average_understanding:.2f}/5 · "
+                    f"Оценено занятий: {report.rated_sessions}"
+                )
+                st.dataframe(rating_distribution(report).rename(columns={
+                    "rating": "Оценка", "session_count": "Занятий",
+                }), hide_index=True)
+
+
+def show_period_comparison(report: AnalyticsReport) -> None:
+    st.subheader("Сравнение периодов")
+    st.caption("Текущий период — по сегодня. Предыдущий — целиком.")
+    comparisons = compare_periods(report, date.today())
+    for (period, values), column in zip(comparisons.items(), st.columns(2)):
+        with column.container(border=True):
+            st.markdown(f"**{GOAL_LABELS[period]}**")
+            percentage = values.percentage
+            change = f"{percentage:+.1f}%" if percentage is not None else "—"
+            st.caption(
+                f"{values.current} мин. · Предыдущий: {values.previous} мин."
+            )
+            st.caption(f"Изменение: {values.difference:+} мин. ({change})")
 
 
 def show_streaks(report: AnalyticsReport) -> None:
@@ -418,6 +485,12 @@ def show_reports(report: AnalyticsReport, reports_dir: Path) -> None:
                 labels[filename], csv_bytes(table), file_name=filename,
                 mime="text/csv", on_click="ignore",
             )
+    st.download_button(
+        "Скачать сводку в Markdown",
+        markdown_summary(report, date.today()).encode("utf-8"),
+        file_name="careertrack-summary.md", mime="text/markdown",
+        on_click="ignore",
+    )
     if st.button("Сохранить архивный отчёт"):
         try:
             export_dir = export_reports(report, reports_dir)
@@ -425,6 +498,56 @@ def show_reports(report: AnalyticsReport, reports_dir: Path) -> None:
             st.error(f"Не удалось сохранить архив. {error}")
         else:
             st.success(f"Архив сохранён в папке {export_dir}.")
+
+
+def show_settings(connection: sqlite3.Connection, backup_dir: Path) -> None:
+    st.subheader("Резервная копия")
+    st.caption("Копия содержит занятия, заметки, цели и историю рекомендаций.")
+    if st.button("Создать резервную копию", type="primary"):
+        try:
+            path = create_backup(connection, backup_dir)
+            st.session_state["backup_file"] = path
+            st.success(f"Копия создана: {path.name}")
+        except (OSError, sqlite3.Error, BackupError):
+            st.error("Не удалось создать копию. Проверьте доступ и место на диске.")
+    path = st.session_state.get("backup_file")
+    if path:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            st.info("Копия недоступна. Создайте новую копию для скачивания.")
+        else:
+            st.download_button(
+                "Скачать резервную копию", data, file_name=path.name,
+                mime="application/vnd.sqlite3", on_click="ignore",
+            )
+
+    st.subheader("Восстановление")
+    st.warning(
+        "Загруженная копия заменит текущие данные. Перед восстановлением "
+        "приложение сохранит резервную копию текущей базы."
+    )
+    with st.form("restore_database", clear_on_submit=True):
+        upload = st.file_uploader(
+            "Файл копии SQLite", type=["sqlite3", "sqlite", "db"],
+        )
+        confirmed = st.checkbox("Подтверждаю замену текущих данных")
+        submitted = st.form_submit_button("Восстановить из копии")
+    if not submitted:
+        return
+    if upload is None or not confirmed:
+        st.info("Выберите файл копии и подтвердите замену данных.")
+        return
+    try:
+        previous = restore_backup(connection, upload.getvalue(), backup_dir)
+    except BackupError as error:
+        st.error(str(error))
+    except OSError:
+        st.error("Не удалось подготовить файлы восстановления.")
+    else:
+        for key in ("ai_recommendation", "ai_request_label"):
+            st.session_state.pop(key, None)
+        st.success(f"Данные восстановлены. Предыдущая копия: {previous.name}")
 
 
 def show_recommendation(result: Recommendation) -> None:
@@ -588,27 +711,44 @@ def show_recommendation_history(connection: sqlite3.Connection) -> None:
 def main() -> None:
     st.set_page_config(page_title="CareerTrack AI", layout="wide")
     st.sidebar.title("CareerTrack AI")
-    st.sidebar.caption("Дневник обучения · v0.8")
+    st.sidebar.caption("Дневник обучения · v0.9")
     page = st.sidebar.radio("Раздел", PAGES)
     st.title(page)
+    st.caption(PAGE_DESCRIPTIONS[page])
+    is_demo = os.environ.get("CAREERTRACK_DEMO") == "1"
+    database_path = DATABASE_FILE
+    if is_demo:
+        st.info("Демонстрационный режим. Все исходные данные вымышлены.")
+        database_path = demo_database_path(DATABASE_FILE)
 
     try:
-        with closing(connect_database(DATABASE_FILE)) as connection:
-            json_path = DATABASE_FILE.with_name(DATA_FILE.name)
+        if is_demo:
+            initialize_demo(database_path, date.today())
+        with closing(connect_database(database_path)) as connection:
+            json_path = None if is_demo else database_path.with_name(DATA_FILE.name)
             initialize_database(connection, json_path)
             if page == "Главная":
                 show_dashboard(build_report(connection), get_goals(connection))
             elif page == "Добавить занятие":
                 show_add_session(connection)
             elif page == "Отчёты":
-                reports_dir = DATABASE_FILE.parent / REPORTS_DIR.name
+                reports_dir = database_path.parent / REPORTS_DIR.name
                 show_reports(build_report(connection), reports_dir)
             elif page == "ИИ-ассистент":
-                show_ai_assistant(connection, build_report(connection))
+                if is_demo:
+                    st.caption("Готовые примеры рекомендаций доступны без API.")
+                    show_recommendation_history(connection)
+                else:
+                    show_ai_assistant(connection, build_report(connection))
             elif page == "Цели":
                 show_goals(connection)
             elif page == "История рекомендаций":
                 show_recommendation_history(connection)
+            elif page == "Настройки":
+                if is_demo:
+                    st.info("Резервное копирование доступно в обычном режиме.")
+                else:
+                    show_settings(connection, database_path.parent / "backups")
             else:
                 history = read_history(connection)
                 if page == "История занятий":

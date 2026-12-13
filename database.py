@@ -28,7 +28,7 @@ def connect_database(path: Path = DATABASE_FILE) -> sqlite3.Connection:
 
 
 def initialize_database(
-    connection: sqlite3.Connection, json_path: Path = DATA_FILE
+    connection: sqlite3.Connection, json_path: Path | None = DATA_FILE
 ) -> None:
     with connection:
         # Acquire the write lock before checking the migration marker.
@@ -57,7 +57,7 @@ def initialize_database(
         migrated = connection.execute(
             "SELECT 1 FROM migrations WHERE name = ?", (JSON_MIGRATION,)
         ).fetchone()
-        if migrated:
+        if migrated or json_path is None:
             return
 
         # Leave the migration pending if no source file exists yet.

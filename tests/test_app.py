@@ -17,6 +17,7 @@ from study import Recommendation, create_session
 
 @pytest.fixture
 def web_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppTest:
+    monkeypatch.delenv("CAREERTRACK_DEMO", raising=False)
     monkeypatch.setattr(database, "DATABASE_FILE", tmp_path / "careertrack.db")
     script = Path(__file__).resolve().parents[1] / "app.py"
     app = AppTest.from_file(str(script), default_timeout=45).run()
@@ -132,7 +133,7 @@ def test_download_data_stays_in_memory_until_archive_clicked(
     download_button = st.download_button
     with patch.object(st, "download_button", wraps=download_button) as button:
         open_page(web_app, "Отчёты")
-    assert len(web_app.get("download_button")) == 4
+    assert len(web_app.get("download_button")) == 5
     downloads = {
         call.kwargs["file_name"]: call.args[1]
         for call in button.call_args_list
@@ -140,6 +141,8 @@ def test_download_data_stays_in_memory_until_archive_clicked(
     assert all(
         call.kwargs["on_click"] == "ignore" for call in button.call_args_list
     )
+    markdown = downloads.pop("careertrack-summary.md").decode("utf-8")
+    assert "## Сравнение периодов" in markdown
     assert set(downloads) == {
         "history.csv", "by_topic.csv", "by_day.csv", "by_week.csv",
     }
@@ -317,3 +320,59 @@ def test_goal_cards_cap_bar_but_show_real_percentage(web_app: AppTest) -> None:
     assert [(bar.value, bar.text) for bar in progress] == [
         (100, "200.0%"), (50, "50.0%"),
     ]
+
+
+def test_settings_backup_download_and_confirmed_restore(
+    web_app: AppTest, tmp_path: Path,
+) -> None:
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        original = create_session("SQL", "2026-12-10", "20")
+        database.insert_session(conn, original)
+    open_page(web_app, "Настройки")
+    web_app.button[0].click().run()
+    assert "Копия создана" in web_app.success[0].value
+    snapshot, = (tmp_path / "backups").glob("*.sqlite3")
+    assert len(web_app.get("download_button")) == 1
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        newer = create_session("Python", "2026-12-11", "40")
+        database.insert_session(conn, newer)
+    web_app.file_uploader[0].upload(snapshot.name, snapshot.read_bytes())
+    web_app.button[1].click().run()
+    assert "подтвердите" in web_app.info[-1].value
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        assert database.get_sessions(conn) == [original, newer]
+
+    web_app.file_uploader[0].upload(snapshot.name, snapshot.read_bytes())
+    web_app.checkbox[0].check()
+    web_app.button[1].click().run()
+    assert "Данные восстановлены" in web_app.success[-1].value
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        assert database.get_sessions(conn) == [original]
+
+
+def test_demo_page_uses_no_api_or_personal_data(
+    web_app: AppTest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = database.DATABASE_FILE.read_bytes()
+    monkeypatch.setenv("CAREERTRACK_DEMO", "1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-test-key")
+    post = Mock()
+    monkeypatch.setattr("ai_assistant.requests.post", post)
+    open_page(web_app, "ИИ-ассистент")
+    assert any("вымышлены" in message.value for message in web_app.info)
+    assert "Ответ прошёл проверку" in web_app.success[0].value
+    post.assert_not_called()
+    assert database.DATABASE_FILE.read_bytes() == before
+
+
+def test_history_renders_missing_values_as_dashes(web_app: AppTest) -> None:
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        session = create_session("SQL", "2026-12-12", "25")
+        database.insert_session(conn, session)
+    open_page(web_app, "История занятий")
+    row = web_app.dataframe[0].value.iloc[0]
+    assert all(row[field] == "—" for field in (
+        "Категория", "Сложность", "Самооценка", "Заметки",
+    ))
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        assert database.get_sessions(conn) == [session]

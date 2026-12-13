@@ -49,6 +49,20 @@ class GoalProgress:
         return max(0, self.target - self.actual) if self.target else None
 
 
+@dataclass(frozen=True)
+class PeriodComparison:
+    current: int
+    previous: int
+
+    @property
+    def difference(self) -> int:
+        return self.current - self.previous
+
+    @property
+    def percentage(self) -> float | None:
+        return 100 * self.difference / self.previous if self.previous else None
+
+
 def build_report(connection: sqlite3.Connection) -> AnalyticsReport:
     return summarize_history(read_history(connection))
 
@@ -145,6 +159,86 @@ def calculate_goal_progress(
         )
         for period, start in starts.items()
     }
+
+
+def compare_periods(
+    report: AnalyticsReport, today: date,
+) -> dict[str, PeriodComparison]:
+    week_start = today - timedelta(days=today.weekday())
+    month_start = today.replace(day=1)
+    last_month_end = month_start - timedelta(days=1)
+    boundaries = {
+        "week": (week_start, week_start - timedelta(days=7)),
+        "month": (month_start, last_month_end.replace(day=1)),
+    }
+    daily = report.by_day.set_index("date")["total_minutes"]
+    return {
+        period: PeriodComparison(
+            int(daily.loc[
+                (daily.index >= start.isoformat())
+                & (daily.index <= today.isoformat())
+            ].sum()),
+            int(daily.loc[
+                (daily.index >= previous.isoformat())
+                & (daily.index < start.isoformat())
+            ].sum()),
+        )
+        for period, (start, previous) in boundaries.items()
+    }
+
+
+def rating_distribution(report: AnalyticsReport) -> pd.DataFrame:
+    ratings = report.history.get("understanding", pd.Series(dtype=float))
+    counts = ratings.value_counts().reindex(range(1, 6), fill_value=0)
+    return pd.DataFrame({"rating": counts.index, "session_count": counts.values})
+
+
+def markdown_summary(report: AnalyticsReport, today: date) -> str:
+    lines = [
+        "# CareerTrack AI — сводный отчёт",
+        "",
+        f"Дата формирования: {today:%d.%m.%Y}",
+        "",
+        f"- Занятий: {report.session_count}",
+        f"- Время обучения: {report.total_minutes} мин.",
+        f"- Активных дней: {report.active_days}",
+        f"- Самооценок: {report.rated_sessions}",
+    ]
+    if report.average_understanding is not None:
+        lines.append(f"- Средняя самооценка: {report.average_understanding:.2f}/5")
+    lines.extend(["", "## Сравнение периодов", ""])
+    for (period, values), title in zip(
+        compare_periods(report, today).items(), ("Неделя", "Месяц")
+    ):
+        percent = values.percentage
+        change = f"{percent:+.1f}%" if percent is not None else "—"
+        lines.append(
+            f"- {title}: {values.current} мин. по сегодня, "
+            f"{values.previous} мин. за предыдущий период. "
+            f"Изменение {values.difference:+} мин. ({change})."
+        )
+    for title, field, table in (
+        ("Категории", "category", report.by_category),
+        ("Сложность", "difficulty", report.by_difficulty),
+        ("Самооценка", "rating", rating_distribution(report)),
+    ):
+        lines.extend(["", f"## {title}", ""])
+        if table.empty or (field == "rating" and not report.rated_sessions):
+            lines.append("Пока нет данных.")
+        else:
+            for entry in table.to_dict(orient="records"):
+                name = entry[field]
+                label = "—" if pd.isna(name) else escape_markdown(str(name))
+                minutes = entry.get("total_minutes")
+                line = f"- {label}: {entry['session_count']} зан."
+                lines.append(line if minutes is None else f"{line}, {minutes} мин.")
+    return "\n".join(lines) + "\n"
+
+
+def escape_markdown(value: str) -> str:
+    plain = " ".join(value.splitlines())
+    return "".join(f"\\{char}" if char in r"\`*_{}[]<>()#!|&" else char
+                   for char in plain)
 
 
 def time_by_period(history: pd.DataFrame, column: str) -> pd.DataFrame:

@@ -16,11 +16,13 @@ htmlcov/
 # Секреты и локальные настройки
 .env
 .env.*
-!.env.example
-.streamlit/secrets.toml
+secrets.toml
 
 # Локальные пользовательские данные
 /data/
+/backups/
+/reports/
+careertrack-summary.md
 *.db
 *.sqlite
 *.sqlite3

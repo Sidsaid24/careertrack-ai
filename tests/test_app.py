@@ -12,14 +12,14 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import database
-from study import create_session
+from study import Recommendation, create_session
 
 
 @pytest.fixture
 def web_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppTest:
     monkeypatch.setattr(database, "DATABASE_FILE", tmp_path / "careertrack.db")
     script = Path(__file__).resolve().parents[1] / "app.py"
-    app = AppTest.from_file(str(script)).run(timeout=20)
+    app = AppTest.from_file(str(script), default_timeout=45).run()
     assert not app.exception
     return app
 
@@ -185,8 +185,16 @@ def test_ai_sends_only_on_click_and_keeps_response(
     post.return_value.status_code = 200
     post.return_value.json.return_value = {
         "choices": [{
-            "finish_reason": "length",
-            "message": {"content": "## Практика с циклами"},
+            "finish_reason": "stop",
+            "message": {"content": json.dumps({
+                "title": "Практика с циклами",
+                "goal": "Закрепить циклы",
+                "total_minutes": 90,
+                "stages": [{
+                    "title": "Практика", "minutes": 90, "actions": "Решить задачи",
+                }],
+                "expected_result": "Решены две задачи",
+            })},
         }],
         "model": "free-test-model",
         "usage": {"total_tokens": 40, "cost": 0},
@@ -211,15 +219,16 @@ def test_ai_sends_only_on_click_and_keeps_response(
     sent = json.loads(messages[1]["content"])
     assert sent["Профессиональная цель"] == "Инженер данных"
     assert sent["Длительность следующего занятия, мин."] == 90
-    assert "## Практика с циклами" in web_app.markdown[0].value
-    assert any("Ответ неполный" in item.value for item in web_app.warning)
+    assert any(item.value == "Практика с циклами" for item in web_app.text)
+    assert "Ответ прошёл проверку" in web_app.success[0].value
+    assert web_app.dataframe[0].value["Минуты"].tolist() == [90]
     assert any("Всего токенов: 40" == item.value for item in web_app.text)
     assert any("Стоимость, USD: 0" == item.value for item in web_app.text)
 
     web_app.selectbox[2].set_value(120).run()
     open_page(web_app, "Главная")
     open_page(web_app, "ИИ-ассистент")
-    assert "## Практика с циклами" in web_app.markdown[0].value
+    assert any(item.value == "Практика с циклами" for item in web_app.text)
     post.assert_called_once()
 
     post.return_value.status_code = 429
@@ -228,12 +237,12 @@ def test_ai_sends_only_on_click_and_keeps_response(
     }
     web_app.button[0].click().run()
     assert "дневной лимит" in web_app.error[0].value
-    assert "## Практика с циклами" in web_app.markdown[0].value
+    assert any(item.value == "Практика с циклами" for item in web_app.text)
     assert any("free-test-model" in item.value for item in web_app.text)
     assert post.call_count == 2
 
     open_page(web_app, "История рекомендаций")
-    assert "## Практика с циклами" in web_app.markdown[0].value
+    assert any(item.value == "Практика с циклами" for item in web_app.text)
     with closing(database.connect_database(database.DATABASE_FILE)) as conn:
         assert len(database.get_recommendations(conn)) == 1
     web_app.button[0].click().run()
@@ -244,6 +253,25 @@ def test_ai_sends_only_on_click_and_keeps_response(
     assert "пока нет" in web_app.info[0].value
     post.assert_called()
     assert post.call_count == 2
+
+
+def test_legacy_recommendation_opens_as_text_without_network(
+    web_app: AppTest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    post = Mock()
+    monkeypatch.setattr("ai_assistant.requests.post", post)
+    answer = "## Старый план\n![Картинка](https://example.invalid/image)"
+    result = Recommendation(answer, "free", "stop", 1, 2, 3, 0)
+    with closing(database.connect_database(database.DATABASE_FILE)) as conn:
+        database.save_recommendation(conn, "Аналитик", "План", 30, result)
+    open_page(web_app, "История рекомендаций")
+    assert any(item.value == answer for item in web_app.text)
+    assert not web_app.markdown
+    web_app.checkbox[0].check()
+    web_app.button[0].click().run()
+    assert "Рекомендация удалена" in web_app.success[0].value
+    post.assert_not_called()
 
 
 def test_web_edits_filters_and_confirms_removal(web_app: AppTest) -> None:

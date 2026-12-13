@@ -2,6 +2,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
+from ai_models import Response
+
 
 DIFFICULTIES = ("Лёгкая", "Средняя", "Высокая")
 
@@ -26,6 +28,7 @@ class Recommendation:
     completion_tokens: int | None
     total_tokens: int | None
     cost: int | float | None
+    structured: Response | None = None
 
 
 def create_session(

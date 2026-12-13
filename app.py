@@ -8,6 +8,8 @@ import plotly.express as px
 import streamlit as st
 from pandas.errors import DatabaseError
 
+from ai_models import LearningAnalysis, Response, StudyPlan
+
 from ai_assistant import (
     AssistantError,
     Recommendation,
@@ -429,7 +431,11 @@ def show_recommendation(result: Recommendation) -> None:
     st.subheader("Рекомендации")
     if result.finish_reason == "length":
         st.warning("Ответ неполный: модель достигла лимита токенов.")
-    st.markdown(result.text)
+    if result.structured is None:
+        st.text(result.text)
+    else:
+        show_structured_recommendation(result.structured)
+        st.success("Ответ прошёл проверку.")
     metadata = {
         "Модель по данным OpenRouter": result.model or "не указана",
         "Причина завершения": result.finish_reason,
@@ -441,6 +447,42 @@ def show_recommendation(result: Recommendation) -> None:
     for label, value in metadata.items():
         if value is not None:
             st.text(f"{label}: {value}")
+
+
+def show_structured_recommendation(response: Response) -> None:
+    if isinstance(response, StudyPlan):
+        st.text(response.title)
+        st.caption("Цель занятия")
+        st.text(response.goal)
+        st.dataframe(
+            [
+                {"Этап": stage.title, "Минуты": stage.minutes,
+                 "Действия": stage.actions}
+                for stage in response.stages
+            ],
+            hide_index=True,
+        )
+        st.metric(
+            "Проверенная продолжительность", f"{response.total_minutes} мин."
+        )
+        st.subheader("Ожидаемый результат")
+        st.text(response.expected_result)
+    elif isinstance(response, LearningAnalysis):
+        st.subheader("Краткий анализ прогресса")
+        st.text(response.summary)
+        st.subheader("Ключевые наблюдения")
+        for number, observation in enumerate(response.observations, start=1):
+            st.text(f"{number}. {observation}")
+    else:
+        st.subheader("Приоритетные темы")
+        st.dataframe(
+            [
+                {"Тема": item.topic, "Почему важна": item.reason,
+                 "Следующий шаг": item.next_action}
+                for item in response.topics
+            ],
+            hide_index=True,
+        )
 
 
 def show_ai_assistant(
@@ -497,7 +539,7 @@ def show_ai_assistant(
                 save_recommendation(
                     connection, goal, recommendation_type, minutes, result
                 )
-            except sqlite3.Error:
+            except (sqlite3.Error, ValueError):
                 st.error(
                     "Получен ответ, но сохранить его в SQLite не удалось."
                 )
@@ -546,7 +588,7 @@ def show_recommendation_history(connection: sqlite3.Connection) -> None:
 def main() -> None:
     st.set_page_config(page_title="CareerTrack AI", layout="wide")
     st.sidebar.title("CareerTrack AI")
-    st.sidebar.caption("Дневник обучения · v0.7")
+    st.sidebar.caption("Дневник обучения · v0.8")
     page = st.sidebar.radio("Раздел", PAGES)
     st.title(page)
 

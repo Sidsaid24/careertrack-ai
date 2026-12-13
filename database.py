@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from ai_models import validate_response
 from storage import DATA_FILE, read_sessions
 from study import Recommendation, StudySession
 
@@ -10,7 +11,7 @@ from study import Recommendation, StudySession
 DATABASE_FILE = DATA_FILE.with_name("careertrack.db")
 JSON_MIGRATION = "study_sessions_json"
 MAX_SQLITE_INTEGER = 2**63 - 1
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SESSION_FIELDS = (
     "topic, date, duration_minutes, category, difficulty, understanding, notes"
 )
@@ -118,6 +119,11 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
             )
         """)
         connection.execute("PRAGMA user_version = 1")
+    if version < 2:
+        connection.execute("""
+            ALTER TABLE ai_recommendations ADD COLUMN structured_json TEXT
+        """)
+        connection.execute("PRAGMA user_version = 2")
 
 
 def session_values(session: StudySession) -> tuple:
@@ -213,18 +219,25 @@ def save_recommendation(
     connection: sqlite3.Connection, goal: str, recommendation_type: str,
     minutes: int, result: Recommendation,
 ) -> None:
+    structured_json = None
+    if result.structured is not None:
+        if result.finish_reason == "length":
+            raise ValueError("Неполный ответ нельзя сохранить.")
+        structured_json = result.structured.model_dump_json()
+        validate_response(structured_json, recommendation_type, minutes)
     with connection:
         connection.execute("""
             INSERT INTO ai_recommendations (
                 created_at, goal, recommendation_type, minutes, answer, model,
                 finish_reason, prompt_tokens, completion_tokens, total_tokens,
-                cost
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                cost, structured_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             datetime.now(timezone.utc).isoformat(timespec="seconds"),
             goal, recommendation_type, minutes, result.text, result.model,
             result.finish_reason, result.prompt_tokens,
             result.completion_tokens, result.total_tokens, result.cost,
+            structured_json,
         ))
 
 
@@ -234,12 +247,21 @@ def get_recommendations(
     rows = connection.execute("""
         SELECT id, created_at, goal, recommendation_type, minutes, answer,
                model, finish_reason, prompt_tokens, completion_tokens,
-               total_tokens, cost
+               total_tokens, cost, structured_json
         FROM ai_recommendations ORDER BY id DESC
     """)
-    return [
-        SavedRecommendation(*row[:5], Recommendation(*row[5:])) for row in rows
-    ]
+    records = []
+    for row in rows:
+        structured = None
+        answer = row[5]
+        if row[-1] is not None:
+            try:
+                structured = validate_response(row[-1], row[3], row[4])
+            except ValueError:
+                answer = "Сохранённый структурированный ответ повреждён."
+        result = Recommendation(answer, *row[6:-1], structured=structured)
+        records.append(SavedRecommendation(*row[:5], result))
+    return records
 
 
 def delete_recommendation(

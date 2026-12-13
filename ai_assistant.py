@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import ceil, isfinite
@@ -7,6 +8,7 @@ from time import sleep
 
 import requests
 
+from ai_models import RESPONSE_MODELS, validate_response
 from analytics import AnalyticsReport, calculate_goal_progress, report_streaks
 from study import Recommendation
 
@@ -45,6 +47,10 @@ class RetryableAssistantError(AssistantError):
             message += f" Повторите не раньше чем через {retry_after} сек."
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class InvalidStructuredResponse(AssistantError):
+    """Ответ можно один раз запросить заново с уточнением схемы."""
 
 
 def has_api_key() -> bool:
@@ -95,8 +101,15 @@ def build_messages(
             for period, value in progress.items()
         },
     }
+    schema = RESPONSE_MODELS[recommendation_type].model_json_schema()
+    instructions = (
+        f"{SYSTEM_PROMPT} Верни только один JSON-объект по схеме ниже. "
+        "Заполни все обязательные поля, текстовые значения пиши по-русски. "
+        "Для учебного плана используй точную длительность из запроса.\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": instructions},
         {"role": "user", "content": redact_api_key(
             json.dumps(data, ensure_ascii=False),
         )},
@@ -116,26 +129,58 @@ def request_recommendation(
         raise AssistantError("Добавьте занятие перед запросом рекомендаций.")
     if not goal.strip():
         raise AssistantError("Укажите профессиональную цель.")
+    if recommendation_type not in RESPONSE_MODELS:
+        raise AssistantError("Выберите допустимый тип рекомендаций.")
 
     model = os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
-    disable_reasoning = model_supports_disabling_reasoning(model)
+    disable_reasoning, json_format = model_capabilities(model)
     messages = build_messages(
         report, goal.strip(), recommendation_type, minutes, goals=goals
     )
     backup = DEFAULT_MODEL if model == BACKUP_MODEL else BACKUP_MODEL
+
+    def generate(selected: str, prompt: list[dict[str, str]],
+                 reasoning_off: bool, output_format: str | None,
+                 ) -> Recommendation:
+        result = request_model(
+            api_key, selected, prompt, reasoning_off,
+            recommendation_type, output_format,
+        )
+        try:
+            structured = validate_response(
+                result.text, recommendation_type, minutes
+            )
+            if api_key in structured.model_dump_json():
+                raise ValueError("Ответ содержит закрытые данные.")
+        except ValueError:
+            raise InvalidStructuredResponse(
+                "Ответ модели не прошёл проверку JSON, полей или длительности."
+            ) from None
+        return replace(result, text="", structured=structured)
+
     try:
-        return request_model(api_key, model, messages, disable_reasoning)
+        return generate(model, messages, disable_reasoning, json_format)
+    except InvalidStructuredResponse:
+        correction = [
+            {"role": "system", "content": (
+                messages[0]["content"] + "\nПредыдущий ответ не прошёл проверку. "
+                "Верни заново полный JSON по схеме. Для плана проверь сумму "
+                "минут этапов и точное совпадение с заданной длительностью."
+            )},
+            messages[1],
+        ]
+        return generate(model, correction, disable_reasoning, json_format)
     except RetryableAssistantError as error:
         if error.retry_after > MAX_RETRY_WAIT:
             raise
         if error.retry_after:
             sleep(error.retry_after)
-    return request_model(api_key, backup, messages, disable_reasoning=True)
+    return generate(backup, messages, True, None)
 
 
-def model_supports_disabling_reasoning(model: str) -> bool:
+def model_capabilities(model: str) -> tuple[bool, str | None]:
     if model in (DEFAULT_MODEL, BACKUP_MODEL):
-        return True
+        return True, None
     if not model.endswith(":free"):
         raise AssistantError("OPENROUTER_MODEL должна оканчиваться на :free.")
     try:
@@ -168,11 +213,18 @@ def model_supports_disabling_reasoning(model: str) -> bool:
             and "max_tokens" in parameters
         ):
             reasoning = entry.get("reasoning")
-            return (
+            disable_reasoning = (
                 "reasoning" in parameters
                 and isinstance(reasoning, dict)
                 and reasoning.get("mandatory") is False
             )
+            json_format = None
+            if "response_format" in parameters:
+                json_format = (
+                    "json_schema" if "structured_outputs" in parameters
+                    else "json_object"
+                )
+            return disable_reasoning, json_format
         break
     raise AssistantError("В каталоге нет подходящей бесплатной текстовой модели.")
 
@@ -180,6 +232,7 @@ def model_supports_disabling_reasoning(model: str) -> bool:
 def request_model(
     api_key: str, model: str, messages: list[dict[str, str]],
     disable_reasoning: bool,
+    recommendation_type: str, json_format: str | None,
 ) -> Recommendation:
     body = {
         "model": model,
@@ -192,6 +245,17 @@ def request_model(
     }
     if disable_reasoning:
         body["reasoning"] = {"enabled": False}
+    if json_format == "json_schema":
+        schema = RESPONSE_MODELS[recommendation_type]
+        body["response_format"] = {
+            "type": json_format,
+            "json_schema": {
+                "name": schema.__name__, "strict": True,
+                "schema": schema.model_json_schema(),
+            },
+        }
+    elif json_format == "json_object":
+        body["response_format"] = {"type": json_format}
 
     try:
         response = requests.post(
@@ -228,7 +292,9 @@ def request_model(
     try:
         payload = response.json()
     except ValueError:
-        raise AssistantError("OpenRouter вернул некорректный JSON.") from None
+        raise InvalidStructuredResponse(
+            "OpenRouter вернул некорректный JSON."
+        ) from None
     error = error_details(payload)
     if error.get("code") in (429, "429"):
         raise_rate_limit(payload, retry_after_seconds(response))
@@ -302,11 +368,13 @@ def parse_recommendation(payload: object, api_key: str) -> Recommendation:
     if text is not None and not isinstance(text, str):
         raise AssistantError("Неожиданный формат ответа OpenRouter.")
     text = safe_text(text, api_key)
+    if finish_reason == "length":
+        raise RetryableAssistantError(
+            "Лимит токенов достигнут. Ответ не завершён."
+        )
+    if finish_reason in ("content_filter", "tool_calls"):
+        raise AssistantError("Модель не завершила ответ с рекомендациями.")
     if not text:
-        if finish_reason == "length":
-            raise RetryableAssistantError(
-                "Лимит токенов достигнут до появления текста."
-            )
         raise AssistantError("Модель вернула пустой ответ.")
 
     usage = payload.get("usage")

@@ -48,7 +48,7 @@ def test_upgrade_preserves_legacy_rows_and_runs_once(tmp_path: Path) -> None:
         create_v06_database(connection)
         initialize_database(connection, legacy)
         initialize_database(connection, legacy)
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
         assert connection.execute("SELECT COUNT(*) FROM study_sessions").fetchone() == (1,)
         session = get_session(connection, 42)
         assert session == create_session("Старая тема", "2026-12-10", "25")
@@ -153,7 +153,8 @@ def test_categories_and_ai_aggregates_do_not_include_notes() -> None:
         ("SQL", "JOIN"): 60, ("Python", "JOIN"): 10,
     }
     _, prompt = build_messages(
-        report, "Аналитик", "План", 60, today=date(2026, 12, 12)
+        report, "Аналитик", "План следующего занятия", 60,
+        today=date(2026, 12, 12),
     )
     assert "Личная заметка" not in prompt["content"]
     assert "2026-12-11" not in prompt["content"]
